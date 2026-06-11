@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Retro Tanky</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #000;
+            color: #05ff00;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+        #ui {
+            display: flex;
+            justify-content: space-between;
+            width: 800px;
+            padding: 10px;
+            border-bottom: 3px double #05ff00;
+            font-size: 20px;
+            font-weight: bold;
+        }
+        .p1 { color: #00ffff; } /* Neonově modrá */
+        .p2 { color: #ff3300; } /* Retro červená/oranžová */
+        canvas {
+            background-color: #050505;
+            border: 4px solid #05ff00;
+        }
+        #over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0,0,0,0.9);
+            border: 2px solid #ff0000;
+            padding: 30px;
+            text-align: center;
+            display: none;
+            z-index: 10;
+        }
+        #over h2 { font-size: 40px; margin: 0 0 10px 0; color: #ff0000; }
+        #over p { animation: blk 0.8s infinite; color: #05ff00; }
+        @keyframes blk { 0%, 49% { opacity: 0; } 50%, 100% { opacity: 1; } }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div class="p1">P1: <span id="s1">00</span>/10 | AMMO: <span id="a1">20</span></div>
+        <div class="p2">P2: <span id="s2">00</span>/10 | AMMO: <span id="a2">20</span></div>
+    </div>
+
+    <div style="position: relative;">
+        <canvas id="game" width="800" height="500"></canvas>
+        <div id="over">
+            <h2 id="winner-text">PLAYER 1 WINS</h2>
+            <p>STISKNI 'R' PRO RESTART</p>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('game');
+        const ctx = canvas.getContext('2d');
+
+        let gameRunning = true;
+        const keys = {};
+
+        // Jednoduché objekty pro tanky (obdélník + hlaveň)
+        let t1 = { x: 30, y: 220, w: 40, h: 30, bw: 20, bh: 6, score: 0, ammo: 20, alive: true, color: '#00ffff' };
+        let t2 = { x: 730, y: 220, w: 40, h: 30, bw: 20, bh: 6, score: 0, ammo: 20, alive: true, color: '#ff3300' };
+
+        let bullets = [];
+        let wall = [];
+        let ammos = [];
+        let particles = [];
+
+        // Inicializace zdi a herního pole
+        function init() {
+            t1.y = 220; t1.score = 0; t1.ammo = 20; t1.alive = true;
+            t2.y = 220; t2.score = 0; t2.ammo = 20; t2.alive = true;
+            bullets = [];
+            ammos = [];
+            particles = [];
+            wall = [];
+
+            // Generování cihel uprostřed
+            for (let i = 0; i < 20; i++) {
+                wall.push({ x: 388, y: i * 25, w: 24, h: 23, alive: true });
+            }
+
+            document.getElementById('over').style.display = 'none';
+            gameRunning = true;
+            updateUI();
+        }
+
+        function updateUI() {
+            document.getElementById('s1').innerText = String(t1.score).padStart(2, '0');
+            document.getElementById('a1').innerText = t1.ammo;
+            document.getElementById('s2').innerText = String(t2.score).padStart(2, '0');
+            document.getElementById('a2').innerText = t2.ammo;
+        }
+
+        function explode(x, y, color, count = 20) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 8,
+                    vy: (Math.random() - 0.5) * 8,
+                    size: Math.random() * 5 + 3,
+                    color: Math.random() < 0.5 ? color : '#ff9900',
+                    life: Math.random() * 20 + 15
+                });
+            }
+        }
+
+        function shoot(tank, isLeft) {
+            if (!gameRunning || !tank.alive || tank.ammo <= 0) return;
+            tank.ammo--;
+            
+            let bx = isLeft ? tank.x + tank.w + tank.bw : tank.x - tank.bw;
+            let by = tank.y + tank.h / 2;
+            bullets.push({ x: bx, y: by, vx: isLeft ? 8 : -8, w: 6, h: 6, owner: tank });
+            
+            updateUI();
+
+            if (tank.ammo === 0) {
+                // Balíček se objeví přesně na dráze tanku (na ose X, kde se tank pohybuje)
+                // Náhodně nahoře (v rozmezí 20-100px) nebo dole (v rozmezí 380-450px)
+                let spawnTop = Math.random() < 0.5;
+                let packageY = spawnTop ? (Math.random() * 80 + 20) : (Math.random() * 70 + 380);
+
+                ammos.push({
+                    x: tank.x, // Stejné X jako tank, takže na něj stačí najet nahoru/dolů
+                    y: packageY,
+                    w: tank.w, // Stejná šířka jako tank pro snazší trefení
+                    h: 20, 
+                    owner: tank
+                });
+            }
+        }
+
+        // Ovládání kláves
+        window.addEventListener('keydown', e => {
+            if (["Space", "ArrowUp", "ArrowDown", "Enter", "ArrowLeft"].includes(e.code)) e.preventDefault();
+            keys[e.code] = true;
+
+            if (e.code === 'Space' || e.code === 'KeyD') shoot(t1, true);
+            if (e.code === 'Enter' || e.code === 'ArrowLeft') shoot(t2, false);
+            if (!gameRunning && e.code === 'KeyR') init();
+        });
+        window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+        // Pomocná funkce pro kolize
+        function hit(r1, r2) {
+            return r1.x < r2.x + r2.w && r1.x + r1.w > r2.x && r1.y < r2.y + r2.h && r1.y + r1.h > r2.y;
+        }
+
+        function update() {
+            // Výbuchy běžící na pozadí
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx; p.y += p.vy; p.life--;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+
+            if (!gameRunning) return;
+
+            // Pohyb tanků (W/S a Šipky)
+            if (keys['KeyW'] && t1.y > 0) t1.y -= 4;
+            if (keys['KeyS'] && t1.y < canvas.height - t1.h) t1.y += 4;
+            if (keys['ArrowUp'] && t2.y > 0) t2.y -= 4;
+            if (keys['ArrowDown'] && t2.y < canvas.height - t2.h) t2.y += 4;
+
+            // Pohyb střel
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                let b = bullets[i];
+                b.x += b.vx;
+
+                if (b.x < 0 || b.x > canvas.width) { bullets.splice(i, 1); continue; }
+
+                // Kolize se zdí
+                let hitSomething = false;
+                for (let block of wall) {
+                    if (block.alive && hit(b, block)) {
+                        block.alive = false;
+                        explode(block.x + 12, block.y + 11, '#e67e22', 10);
+                        hitSomething = true;
+                        break;
+                    }
+                }
+
+                // Kolize s Tankem 1
+                if (!hitSomething && b.owner === t2 && t1.alive && hit(b, t1)) {
+                    t2.score++;
+                    explode(t1.x + 20, t1.y + 15, t1.color, 20);
+                    hitSomething = true;
+                    updateUI();
+                    if (t2.score >= 10) {
+                        t1.alive = false;
+                        gameRunning = false;
+                        explode(t1.x + 20, t1.y + 15, t1.color, 60); 
+                        document.getElementById('winner-text').innerText = "PLAYER 2 WINS";
+                        document.getElementById('over').style.display = 'block';
+                    }
+                }
+
+                // Kolize s Tankem 2
+                if (!hitSomething && b.owner === t1 && t2.alive && hit(b, t2)) {
+                    t1.score++;
+                    explode(t2.x + 20, t2.y + 15, t2.color, 20);
+                    hitSomething = true;
+                    updateUI();
+                    if (t1.score >= 10) {
+                        t2.alive = false;
+                        gameRunning = false;
+                        explode(t2.x + 20, t2.y + 15, t2.color, 60); 
+                        document.getElementById('winner-text').innerText = "PLAYER 1 WINS";
+                        document.getElementById('over').style.display = 'block';
+                    }
+                }
+
+                if (hitSomething) { bullets.splice(i, 1); }
+            }
+
+            // Sbírání nábojů - Tank musí najet přímo na balíček
+            for (let i = ammos.length - 1; i >= 0; i--) {
+                let a = ammos[i];
+                if (hit(a, a.owner)) {
+                    a.owner.ammo = 20;
+                    updateUI();
+                    ammos.splice(i, 1);
+                }
+            }
+        }
+
+        function draw() {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Vykreslení zdi
+            ctx.fillStyle = '#e67e22';
+            for (let block of wall) {
+                if (block.alive) ctx.fillRect(block.x, block.y, block.w, block.h);
+            }
+
+            // Vykreslení balíčků nábojů (blikající POW krabice přímo v dráze)
+            for (let a of ammos) {
+                ctx.fillStyle = (Math.floor(Date.now() / 200) % 2 === 0) ? '#05ff00' : '#fff';
+                ctx.fillRect(a.x, a.y, a.w, a.h);
+                
+                // Malý nápis POW uvnitř krabice
+                ctx.fillStyle = '#000';
+                ctx.font = 'bold 10px Courier New';
+                ctx.textAlign = 'center';
+                ctx.fillText("POW", a.x + a.w / 2, a.y + 14);
+            }
+
+            // Vykreslení střel
+            ctx.fillStyle = '#ffff00';
+            for (let b of bullets) ctx.fillRect(b.x, b.y, b.w, b.h);
+
+            // Vykreslení částic (explozí)
+            for (let p of particles) {
+                ctx.fillStyle = p.color;
+                ctx.fillRect(p.x, p.y, p.size, p.size);
+            }
+
+            // Vykreslení tanků (Čisté obdélníky s hlavněmi)
+            if (t1.alive) {
+                ctx.fillStyle = t1.color;
+                ctx.fillRect(t1.x, t1.y, t1.w, t1.h); 
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(t1.x + t1.w, t1.y + (t1.h - t1.bh)/2, t1.bw, t1.bh); 
+            }
+
+            if (t2.alive) {
+                ctx.fillStyle = t2.color;
+                ctx.fillRect(t2.x, t2.y, t2.w, t2.h); 
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(t2.x - t2.bw, t2.y + (t2.h - t2.bh)/2, t2.bw, t2.bh); 
+            }
+        }
+
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        // Okamžitý start
+        init();
+        loop();
+    </script>
+</body>
+</html>
